@@ -20,3 +20,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# For the library KOReader loads: a panic must unwind to the catch_unwind at the C boundary.
+[profile.native]
+inherits = "release"
+panic = "unwind"

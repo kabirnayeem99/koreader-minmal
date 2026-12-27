@@ -1,0 +1,27 @@
+[package]
+name = "native-ffi"
+description = "The C interface of native-core, loaded by KOReader through LuaJIT's FFI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "koreader_native"
+crate-type = ["cdylib"]
+
+[features]
+# Adds an entry point that panics, to prove that the built library catches it.
+panic-test = []
+
+[dependencies]
+native-core = { path = "../native-core" }
+
+# Not the workspace lints: a C interface needs unsafe code, which the workspace forbids.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+print_stdout = "deny"

@@ -1,1 +1,5 @@
 /target/
+# KOReader ignores any directory named "lua"; this one holds source.
+!/lua/
+# KOReader's own rule for release archives (koreader-*) would hide this.
+!/lua/koreader-native.lua
