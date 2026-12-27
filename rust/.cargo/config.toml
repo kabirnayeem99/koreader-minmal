@@ -1,0 +1,5 @@
+# Self-contained ARM programs for Kindles on firmware 5.16.3 or later (hard float).
+# Rust ships the linker and musl, so no C toolchain is needed.
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]

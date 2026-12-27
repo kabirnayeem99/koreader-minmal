@@ -1,0 +1,10 @@
+[package]
+name = "kindle-probe"
+description = "Checks that Rust runs on a Kindle and times small random file reads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
