@@ -41,6 +41,44 @@ alive() {
     [ -n "$1" ] && kill -0 "$1" 2>/dev/null
 }
 
+# Runs a command for two seconds at most.
+bounded() {
+    "$@" &
+    command_pid=$!
+    { sleep 2 && kill -9 "${command_pid}"; } >/dev/null 2>&1 &
+    timer_pid=$!
+    wait "${command_pid}" 2>/dev/null
+    command_status=$?
+    kill "${timer_pid}" 2>/dev/null
+    return "${command_status}"
+}
+
+# The white screen with "Opening Kashkol" and what is happening below it. It is
+# only information: a failure or a hang turns messages off and nothing else.
+# fbink is not asked to wait for the panel.
+say() {
+    [ -x "${RUN}/fbink" ] && [ -z "${MUTE:-}" ] || return 0
+    height="$(cat "${RUN}/height" 2>/dev/null)"
+    height="${height:-1448}"
+    font="${KASHKOL_HOME}/fonts/KashkolSerif-Regular.ttf"
+    if [ -f "${font}" ] &&
+        bounded "${RUN}/fbink" -q -b -k &&
+        bounded "${RUN}/fbink" -q -b -m \
+            -t "regular=${font},px=$((height / 22)),top=$((height * 42 / 100))" "$1" &&
+        bounded "${RUN}/fbink" -q -b -m \
+            -t "regular=${font},px=$((height / 38)),top=$((height * 50 / 100))" "$2" &&
+        bounded "${RUN}/fbink" -q -s; then
+        return 0
+    fi
+    # fbink's own font.
+    if bounded "${RUN}/fbink" -q -c -m -M "$1" &&
+        bounded "${RUN}/fbink" -q -m -M -y 3 "$2"; then
+        return 0
+    fi
+    log "messages cannot be shown"
+    MUTE=yes
+}
+
 # End the process whose number is in file $1, if it still is program $2.
 end_process() {
     [ -f "$1" ] || return 0
@@ -74,6 +112,17 @@ restore() {
             rm -f "${STATE}/job-${job}"
         fi
     done
+    # Restoring comes first: the message only once the services are back.
+    if [ -e "${STATE}/framework" ]; then
+        say "Closing Kashkol" "Starting the Kindle interface (up to a minute)"
+    elif [ -e "${STATE}/awesome" ]; then
+        say "Closing Kashkol" ""
+    fi
+    if [ -e "${STATE}/blanket" ]; then
+        log "loading the screensaver module"
+        lipc-set-prop com.lab126.blanket load screensaver
+        rm -f "${STATE}/blanket"
+    fi
     if [ -e "${STATE}/framework" ]; then
         log "starting the framework"
         (cd / && start lab126_gui)
@@ -95,7 +144,7 @@ restore() {
 
 clean_up() {
     rm -f "${RUN}/fb.dump" "${RUN}/app.pid" "${RUN}/power.pid" \
-        "${RUN}/kashkol" "${RUN}/fbink"
+        "${RUN}/kashkol" "${RUN}/fbink" "${RUN}/height"
     rm -rf "${STATE}" "${RUN}/lock"
 }
 
@@ -235,10 +284,16 @@ fi
 usleep 250000
 log "memory before: $(memory)"
 
+if bounded "${RUN}/fbink" -e >"${RUN}/height"; then
+    sed -n 's/.*screenHeight=\([0-9]*\).*/\1/p' "${RUN}/height" >"${RUN}/height.new"
+    mv -f "${RUN}/height.new" "${RUN}/height"
+fi
+
 # Each mark is made before the change it stands for.
 AWESOME_FLAG=""
 if [ "${MODE}" = "normal" ]; then
     cat "${FB}" >"${RUN}/fb.dump"
+    say "Opening Kashkol" ""
     log "disabling pillow"
     : >"${STATE}/pillow"
     lipc-set-prop com.lab126.pillow disableEnablePillow disable
@@ -246,6 +301,7 @@ if [ "${MODE}" = "normal" ]; then
     : >"${STATE}/awesome"
     killall -STOP awesome
     AWESOME_FLAG="--awesome-stopped"
+    say "Opening Kashkol" "Pausing Kindle services"
     for job in ${JOBS}; do
         if status "${job}" 2>/dev/null | grep -q 'start/running'; then
             log "stopping ${job}"
@@ -254,6 +310,7 @@ if [ "${MODE}" = "normal" ]; then
         fi
     done
 elif status lab126_gui 2>/dev/null | grep -q 'start/running'; then
+    say "Opening Kashkol" "Closing the Kindle interface (takes a few seconds)"
     log "stopping the framework"
     : >"${STATE}/framework"
     # Stopping it sends SIGTERM to what KUAL started, which includes this script.
@@ -261,6 +318,14 @@ elif status lab126_gui 2>/dev/null | grep -q 'start/running'; then
     stop lab126_gui
     usleep 1250000
     trap 'log "terminated"; finish 143' TERM
+    # As KOReader does, so that the splash is not drawn over the app. KOReader
+    # publishes frameworkStarted itself, which a script cannot: it is only set.
+    lipc-set-prop com.lab126.kaf frameworkStarted 1 ||
+        log "frameworkStarted could not be set"
+    log "unloading the splash and screensaver modules"
+    : >"${STATE}/blanket"
+    lipc-set-prop com.lab126.blanket unload splash
+    lipc-set-prop com.lab126.blanket unload screensaver
 fi
 if [ -e "${KASHKOL_UPSTART:-/etc/upstart}/volumd.conf" ]; then
     log "pausing volumd"
@@ -268,6 +333,7 @@ if [ -e "${KASHKOL_UPSTART:-/etc/upstart}/volumd.conf" ]; then
     killall -STOP volumd
 fi
 log "memory after stopping: $(memory)"
+say "Opening Kashkol" "Reading your books"
 
 # AWESOME_FLAG is one word or nothing.
 # shellcheck disable=SC2086

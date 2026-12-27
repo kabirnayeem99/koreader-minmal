@@ -23,6 +23,10 @@ case "$1 $3" in
 "com.lab126.pillow disable") rm -f "$SYS/pillow" ;;
 "com.lab126.pillow enable") : >"$SYS/pillow" ;;
 esac
+case "$1 $2 $3" in
+"com.lab126.blanket unload screensaver") rm -f "$SYS/screensaver" ;;
+"com.lab126.blanket load screensaver") : >"$SYS/screensaver" ;;
+esac
 "#,
     ),
     (
@@ -56,6 +60,17 @@ if [ "$1" = lab126_gui ]; then kill -TERM "$PPID"; fi
     ("nice", "echo 0"),
     ("lipc-wait-event", "while :; do sleep 0.2; done"),
 ];
+
+/// `FBINK` makes it hang, fail or lack TrueType.
+const FBINK: &str = r#"#!/bin/sh
+echo "fbink $*" >>"$SYS/calls"
+case "${FBINK:-}" in
+hang) exec sleep 30 ;;
+fail) exit 1 ;;
+no-truetype) case "$*" in *regular=*) exit 1 ;; esac ;;
+esac
+if [ "$1" = -e ]; then echo "screenWidth=1072;screenHeight=1448;"; fi
+"#;
 
 const APP: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then [ "${FAKE:-}" != unrunnable ]; exit; fi
@@ -97,10 +112,7 @@ impl Kindle {
             kindle.program(&format!("stubs/{name}"), &text);
         }
         kindle.program("home/bin/kashkol", APP);
-        kindle.program(
-            "koreader/fbink",
-            "#!/bin/sh\necho \"fbink $*\" >>\"$SYS/calls\"\n",
-        );
+        kindle.program("koreader/fbink", FBINK);
         kindle.program("home/kashkol.sh", SCRIPT);
         fs::write(kindle.path("upstart/volumd.conf"), "").unwrap();
         fs::write(kindle.path("fb"), "home screen").unwrap();
@@ -111,6 +123,9 @@ impl Kindle {
         .unwrap();
         fs::write(kindle.path("uptime"), "1234.56 999.00\n").unwrap();
         fs::write(kindle.path("sys/pillow"), "").unwrap();
+        fs::write(kindle.path("sys/screensaver"), "").unwrap();
+        fs::create_dir_all(kindle.path("home/fonts")).unwrap();
+        fs::write(kindle.path("home/fonts/KashkolSerif-Regular.ttf"), "").unwrap();
         for job in RUNNING {
             fs::write(kindle.path(&format!("sys/job-{job}")), "").unwrap();
         }
@@ -173,6 +188,8 @@ impl Kindle {
     fn assert_as_before(&self, what: &str) {
         let log = self.log();
         assert!(self.path("sys/pillow").exists(), "{what}: pillow\n{log}");
+        let screensaver = self.path("sys/screensaver").exists();
+        assert!(screensaver, "{what}: screensaver\n{log}");
         let mut left: Vec<String> = fs::read_dir(self.path("sys"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -217,6 +234,14 @@ fn alive(pid: &str) -> bool {
             .status()
             .unwrap()
             .success()
+}
+
+/// Whether SIGINT was ignored when this test run started, as it is for a
+/// background job of a script. A shell then cannot trap it.
+fn interrupt_ignored() -> bool {
+    let probe = "trap 'exit 7' INT; kill -INT $$; exit 0";
+    let status = Command::new("sh").args(["-c", probe]).status().unwrap();
+    status.code() != Some(7)
 }
 
 fn signal(name: &str, pid: u32) {
@@ -313,8 +338,12 @@ fn a_run_without_the_framework_stops_and_starts_it() {
         &calls,
         &[
             "stop lab126_gui",
+            "lipc-set-prop com.lab126.kaf frameworkStarted 1",
+            "lipc-set-prop com.lab126.blanket unload splash",
+            "lipc-set-prop com.lab126.blanket unload screensaver",
             "killall -STOP volumd",
             "killall -CONT volumd",
+            "lipc-set-prop com.lab126.blanket load screensaver",
             "start lab126_gui",
         ],
     );
@@ -365,6 +394,10 @@ fn a_crashed_failed_or_killed_app_is_followed_by_a_restore() {
 fn signals_to_the_launcher_restore() {
     for (m, mode) in MODES.iter().enumerate() {
         for (name, code) in [("TERM", 143), ("INT", 130)] {
+            if name == "INT" && interrupt_ignored() {
+                eprintln!("SKIPPED INT: it is ignored here, and a shell cannot trap it");
+                continue;
+            }
             // An app that ignores SIGTERM is killed all the same.
             for fake in ["hang", "deaf"] {
                 let kindle = Kindle::new(&format!("{name}{m}{fake}"));
@@ -429,7 +462,8 @@ fn a_run_left_unfinished_is_restored_at_the_next_start() {
         fs::create_dir_all(kindle.path("run/lock")).unwrap();
         fs::create_dir_all(kindle.path("run/state")).unwrap();
         fs::write(kindle.path("run/lock/pid"), "999999").unwrap();
-        for mark in ["pillow", "awesome", "volumd", "job-tmd"] {
+        fs::remove_file(kindle.path("sys/screensaver")).unwrap();
+        for mark in ["pillow", "awesome", "volumd", "blanket", "job-tmd"] {
             fs::write(kindle.path(&format!("run/state/{mark}")), "").unwrap();
         }
         fs::remove_file(kindle.path("sys/pillow")).unwrap();
@@ -488,4 +522,74 @@ fn a_second_copy_is_refused_and_the_first_is_not_disturbed() {
     signal("TERM", first.id());
     end(first);
     kindle.assert_as_before("twice");
+}
+
+/// The second line of each message, in order.
+fn steps(kindle: &Kindle) -> Vec<String> {
+    let calls = kindle.calls();
+    let small = calls.iter().filter_map(|c| c.split_once("top=724 "));
+    small.map(|(_, line)| line.to_owned()).collect()
+}
+
+#[test]
+fn each_slow_step_is_named_on_the_screen() {
+    let kindle = Kindle::new("words");
+    assert!(run(&kindle, "", "").success());
+    assert_eq!(
+        steps(&kindle),
+        ["", "Pausing Kindle services", "Reading your books", ""]
+    );
+    let calls = kindle.calls();
+    // Never waiting for the panel.
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("fbink") && c.contains(" -w "))
+    );
+    // The services are back before the closing message.
+    let closing = calls.iter().rposition(|c| c.ends_with("Closing Kashkol"));
+    assert!(position(&calls, "start stored") < closing.unwrap());
+
+    let kindle = Kindle::new("words-stopped");
+    assert!(run(&kindle, "--no-framework", "").success());
+    assert_eq!(
+        steps(&kindle),
+        [
+            "Closing the Kindle interface (takes a few seconds)",
+            "Reading your books",
+            "Starting the Kindle interface (up to a minute)"
+        ]
+    );
+}
+
+#[test]
+fn a_message_that_cannot_be_drawn_holds_nothing_up() {
+    for (m, mode) in MODES.iter().enumerate() {
+        for fbink in ["hang", "fail"] {
+            let kindle = Kindle::new(&format!("{fbink}-words{m}"));
+            let started = Instant::now();
+            let child = kindle
+                .command(mode, "")
+                .env("FBINK", fbink)
+                .spawn()
+                .unwrap();
+            assert!(end(child).success(), "{}", kindle.log());
+            kindle.assert_as_before(fbink);
+            // One hang for the screen's height, one for the first message.
+            assert!(started.elapsed() < Duration::from_secs(12), "{fbink}");
+            assert!(kindle.log().contains("messages cannot be shown"));
+        }
+    }
+    // Without TrueType, or without the font, fbink's own letters are used.
+    for (name, fbink, font) in [("no-truetype", "no-truetype", true), ("no-font", "", false)] {
+        let kindle = Kindle::new(name);
+        if !font {
+            fs::remove_file(kindle.path("home/fonts/KashkolSerif-Regular.ttf")).unwrap();
+        }
+        let child = kindle.command("", "").env("FBINK", fbink).spawn().unwrap();
+        assert!(end(child).success());
+        kindle.assert_as_before(name);
+        let plain = "fbink -q -m -M -y 3 Reading your books".to_owned();
+        assert!(kindle.calls().contains(&plain), "{:#?}", kindle.calls());
+    }
 }
