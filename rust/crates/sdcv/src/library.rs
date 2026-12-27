@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::article;
+use crate::base_forms;
 use crate::dictionary::Dictionary;
 use crate::discover::ifo_files;
 use crate::fuzzy::{Candidates, Matcher};
@@ -32,7 +33,7 @@ pub struct Library {
 }
 
 /// An `.idx` entry of one dictionary.
-type Hit = (usize, u32);
+pub type Hit = (usize, u32);
 
 /// The `.ifo` files to load, in order, given the `-u` names.
 fn select(data_dir: &Path, names: Option<&[Vec<u8>]>) -> Vec<(PathBuf, ifo::Info)> {
@@ -93,6 +94,11 @@ fn search_words(query: &[u8]) -> Vec<Vec<u8>> {
         words.push(word);
     }
     words
+}
+
+/// Whether the query is a word rather than a fuzzy, wildcard or text search.
+fn is_plain(query: &[u8]) -> bool {
+    !query.is_empty() && !matches!(query[0], b'/' | b'|') && !unescape(query).1
 }
 
 /// Removes escapes, and tells whether an unescaped wildcard was among it.
@@ -169,7 +175,7 @@ impl Library {
         hits
     }
 
-    fn show(&mut self, hits: Vec<Hit>, reply: &mut Reply<'_>) {
+    pub fn show(&mut self, hits: Vec<Hit>, reply: &mut Reply<'_>) {
         for (at, number) in hits {
             let result = self.with(at, |dictionary| {
                 let (word, definition) = dictionary.result(number)?;
@@ -181,36 +187,60 @@ impl Library {
         }
     }
 
-    fn look_up(&mut self, word: &[u8], reply: &mut Reply<'_>) {
+    /// The results of a plain word: exact and similar forms in each
+    /// dictionary, else the closest headwords.
+    fn search(&mut self, word: &[u8]) -> Vec<Hit> {
         let hits = self.find(word);
-        self.show(hits, reply);
+        if hits.is_empty() && self.fuzzy {
+            self.close_words(word)
+        } else {
+            hits
+        }
+    }
+
+    /// Searches every plain word, `None` standing for the other queries. If
+    /// none has a result, as KOReader counts a miss when it passes several
+    /// forms, each Urdu word gets the results of its first base form found.
+    pub fn search_with_base_forms(&mut self, words: &[Vec<u8>]) -> Vec<Option<Vec<Hit>>> {
+        let mut results: Vec<Option<Vec<Hit>>> = words
+            .iter()
+            .map(|word| is_plain(word).then(|| self.search(word)))
+            .collect();
+        if results.iter().flatten().any(|hits| !hits.is_empty()) {
+            return results;
+        }
+        for (word, result) in words.iter().zip(&mut results) {
+            if let Some(hits) = result
+                && base_forms::has_arabic(word)
+            {
+                let found = base_forms::guesses(word)
+                    .into_iter()
+                    .map(|guess| self.search(&guess))
+                    .find(|found| !found.is_empty());
+                hits.extend(found.into_iter().flatten());
+            }
+        }
+        results
     }
 
     /// Answers one word of the command line.
     pub fn answer(&mut self, query: &[u8], reply: &mut Reply<'_>) {
-        match query {
-            [b'/', rest @ ..] => self.close_words(rest, reply),
-            [b'|', rest @ ..] => self.full_text(rest, reply),
-            _ => {
-                let (pattern, wildcard) = unescape(query);
-                if wildcard {
-                    return self.wildcard(&pattern, reply);
-                }
-                let hits = self.find(query);
-                if hits.is_empty() && self.fuzzy {
-                    self.close_words(query, reply);
-                } else {
-                    self.show(hits, reply);
-                }
-            }
-        }
+        let hits = match query {
+            [b'/', rest @ ..] => self.close_words(rest),
+            [b'|', rest @ ..] => return self.full_text(rest, reply),
+            _ => match unescape(query) {
+                (pattern, true) => return self.wildcard(&pattern, reply),
+                _ => self.search(query),
+            },
+        };
+        self.show(hits, reply);
     }
 
     /// The fuzzy search: looks up the headwords closest to the query.
-    fn close_words(&mut self, query: &[u8], reply: &mut Reply<'_>) {
+    fn close_words(&mut self, query: &[u8]) -> Vec<Hit> {
         let mut matcher = Matcher::new(query);
         if !matcher.can_match() {
-            return;
+            return Vec::new();
         }
         let mut list = Candidates::new();
         for at in 0..self.dictionaries.len() {
@@ -226,9 +256,15 @@ impl Library {
                 list = before;
             }
         }
-        for word in list.into_words() {
-            self.look_up(&word, reply);
-        }
+        list.into_words()
+            .iter()
+            .flat_map(|word| self.find(word))
+            .collect()
+    }
+
+    fn look_up(&mut self, word: &[u8], reply: &mut Reply<'_>) {
+        let hits = self.find(word);
+        self.show(hits, reply);
     }
 
     fn wildcard(&mut self, pattern: &[u8], reply: &mut Reply<'_>) {

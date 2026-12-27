@@ -201,3 +201,47 @@ fn without_sametypesequence_and_with_escapes() {
         "[{\"dict\": \"Q \\\"\\\\\",\"word\":\"w\",\"definition\":\"\\n[sound]\\na < [b]\\u0001\"}]\n"
     );
 }
+
+#[test]
+fn urdu_base_forms_only_when_asked() {
+    let folder = Folder::new();
+    Dictionary::new("U", &["تکنا", "مرحلہ", "جواب", "word"]).write(&folder, "u");
+    let with = |arguments: &[&str]| {
+        let mut command = common::command(&folder.0);
+        command.env("SDCV_URDU_BASE_FORMS", "1").args(arguments);
+        common::finish(command.output().unwrap())
+    };
+    let base = |word: &str| line(&[("U", word, &format!("about {word}"))]);
+
+    let plain = run(&folder, &["-e", "تکتے"]);
+    assert_eq!((plain.out.as_str(), plain.status), ("[]\n", 2));
+    let found = with(&["-e", "تکتے"]);
+    assert_eq!((found.out, found.status), (base("تکنا"), 0));
+    // Vowel marks and the prefix; a word without a base form stays a miss.
+    assert_eq!(with(&["-e", "مَرحَلے"]).out, base("مرحلہ"));
+    assert_eq!(with(&["-e", "بےجواب"]).out, base("جواب"));
+    assert_eq!(with(&["-e", "xyz", "ڈڈڈے"]).out, "[]\n[]\n");
+    // Several forms of one selection: a miss only if all of them miss.
+    assert_eq!(
+        with(&["-e", "تکتے", "جواب"]).out,
+        format!("[]\n{}", base("جواب"))
+    );
+    assert_eq!(
+        with(&["-e", "تکتے", "مرحلے"]).out,
+        base("تکنا") + &base("مرحلہ")
+    );
+    // With fuzzy search on, a close headword is a result: no guessing.
+    assert_eq!(with(&["جوابب"]).out, base("جواب"));
+    // Other queries and other scripts are left alone.
+    assert_eq!(
+        with(&["-e", "wor?", "", "words"]).out,
+        base("word") + "[]\n"
+    );
+
+    let version = "Console version of Stardict, version 0.5.5\n";
+    assert_eq!(run(&folder, &["-v"]).out, version);
+    assert_eq!(
+        with(&["-v"]).out,
+        format!("{version}urdu-base-forms: supported\n")
+    );
+}

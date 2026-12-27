@@ -2,6 +2,7 @@
 //! while keeping memory use small and fixed.
 
 mod article;
+mod base_forms;
 mod cli;
 mod dictionary;
 mod dictzip;
@@ -24,6 +25,10 @@ use std::process::ExitCode;
 use crate::library::Library;
 use crate::output::{Reply, warn};
 
+/// Set to "1" to try Urdu base forms after a miss. `--version` then says that
+/// this program can, which the original ignores.
+const BASE_FORMS_VARIABLE: &str = "SDCV_URDU_BASE_FORMS";
+const BASE_FORMS_SUPPORTED: &str = "urdu-base-forms: supported";
 const DEFAULT_DATA_DIR: &str = "/usr/share/stardict/dic";
 const FAILURE: u8 = 1;
 const NO_RESULT: u8 = 2;
@@ -47,7 +52,11 @@ fn main() -> ExitCode {
     if options.help {
         return say(cli::HELP);
     }
+    let base_forms = std::env::var_os(BASE_FORMS_VARIABLE).is_some_and(|value| value == "1");
     if options.version {
+        if base_forms {
+            return say(&format!("{}\n{BASE_FORMS_SUPPORTED}", cli::VERSION));
+        }
         return say(cli::VERSION);
     }
     if !options.json || !options.non_interactive {
@@ -63,9 +72,18 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| DEFAULT_DATA_DIR.into());
     let mut library = Library::load(&data_dir, options.use_dicts.as_deref(), !options.exact);
 
+    // Whether anything was found is only known after searching every word.
+    let mut searched = if base_forms {
+        library.search_with_base_forms(&options.words)
+    } else {
+        Vec::new()
+    }
+    .into_iter();
+
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut status = 0;
     for word in &options.words {
+        let hits = searched.next().flatten();
         let word_status = if !options.utf8_input && std::str::from_utf8(word).is_err() {
             warn(format_args!("Can not convert a word to utf8."));
             FAILURE
@@ -74,7 +92,10 @@ fn main() -> ExitCode {
             0
         } else {
             let mut reply = Reply::new(&mut out);
-            library.answer(word, &mut reply);
+            match hits {
+                Some(hits) => library.show(hits, &mut reply),
+                None => library.answer(word, &mut reply),
+            }
             if reply.finish() { 0 } else { NO_RESULT }
         };
         // The first failure decides the exit status.

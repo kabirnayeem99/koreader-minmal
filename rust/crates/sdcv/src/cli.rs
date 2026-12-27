@@ -18,7 +18,10 @@ Usage: sdcv --json-output --non-interactive [options] [--] word...
   -2, --data-dir DIR       dictionary folder (else $STARDICT_DATA_DIR)
   -x, --only-data-dir      accepted; this program reads no other folder
   -0, --utf8-output        output is always UTF-8
-  -1, --utf8-input         do not reject words that are not UTF-8";
+  -1, --utf8-input         do not reject words that are not UTF-8
+
+With SDCV_URDU_BASE_FORMS=1, an Urdu word without a result is looked up by
+its likely base forms.";
 
 #[derive(Default)]
 pub struct Options {
